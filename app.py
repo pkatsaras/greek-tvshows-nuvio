@@ -1,4 +1,5 @@
 import os
+import time
 from flask import Flask, jsonify
 from flask_cors import CORS
 import requests
@@ -7,6 +8,9 @@ app = Flask(__name__)
 CORS(app)
 
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
+STREAMS_JSON_URL = os.environ.get("STREAMS_JSON_URL", "").strip()
+STREAM_RESOLVER_URL = os.environ.get("STREAM_RESOLVER_URL", "").strip()
+
 TMDB_BASE = "https://api.themoviedb.org/3"
 IMG_BASE = "https://image.tmdb.org/t/p/w500"
 
@@ -190,27 +194,64 @@ SHOWS_CATALOG = [
     },
 ]
 
-# Άμεσες πηγές (direct url / m3u8 ή ytId) ανά εκπομπή ή κανάλι.
-# Συμπληρώνεις εδώ όσα άμεσα stream URLs / ytIds έχεις διαθέσιμα χωρίς DRM.
-DIRECT_STREAMS = {
-    # Παράδειγμα δομής:
-    # "show:ert1-athlitiki-kyriaki": [
-    #     {"title": "Αθλητική Κυριακή — Direct Stream", "url": "https://example.com/stream.m3u8"}
-    # ],
-}
+# Στατικά άμεσα streams ανά id εκπομπής ή κανάλι (προαιρετικά)
+DIRECT_STREAMS = {}
+CHANNEL_DIRECT_STREAMS = {}
 
-CHANNEL_DIRECT_STREAMS = {
-    # Παράδειγμα ανά κανάλι (αν δεν υπάρχει ειδικό stream για την εκπομπή):
-    # "ΕΡΤ1": [
-    #     {"title": "ΕΡΤ1 WebTV / Stream", "url": "https://example.com/ert1.m3u8"}
-    # ],
-}
+# Cache για απομακρυσμένο JSON πηγών (STREAMS_JSON_URL)
+_REMOTE_STREAMS_CACHE = {"ts": 0.0, "data": {}}
+REMOTE_CACHE_TTL = 300  # 5 λεπτά
+
+
+def get_remote_streams_map():
+    if not STREAMS_JSON_URL:
+        return {}
+    now = time.time()
+    if now - _REMOTE_STREAMS_CACHE["ts"] < REMOTE_CACHE_TTL:
+        return _REMOTE_STREAMS_CACHE["data"]
+    try:
+        r = requests.get(STREAMS_JSON_URL, timeout=8)
+        r.raise_for_status()
+        parsed = r.json()
+        if isinstance(parsed, dict):
+            _REMOTE_STREAMS_CACHE["ts"] = now
+            _REMOTE_STREAMS_CACHE["data"] = parsed
+            return parsed
+    except requests.RequestException:
+        pass
+    return _REMOTE_STREAMS_CACHE["data"] or {}
+
+
+def resolve_via_external_service(payload):
+    """Καλεί προαιρετικό resolver/proxy (STREAM_RESOLVER_URL) που επιστρέφει streams."""
+    if not STREAM_RESOLVER_URL:
+        return []
+    try:
+        r = requests.get(STREAM_RESOLVER_URL, params=payload, timeout=8)
+        r.raise_for_status()
+        data = r.json()
+        out = []
+        for item in data.get("streams") or []:
+            if item.get("url") or item.get("ytId"):
+                entry = {
+                    "name": SOURCE_NAME,
+                    "title": item.get("title") or payload.get("title") or "Direct Stream",
+                }
+                if item.get("ytId"):
+                    entry["ytId"] = item["ytId"]
+                elif item.get("url"):
+                    entry["url"] = item["url"]
+                out.append(entry)
+        return out
+    except requests.RequestException:
+        return []
+
 
 MANIFEST = {
     "id": "org.madre.greektvshows",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "name": "Greek TV Shows",
-    "description": "Άμεσες πηγές ελληνικών τηλεοπτικών εκπομπών (μόνο εκπομπές, όχι σειρές)",
+    "description": "Ελληνικές τηλεοπτικές εκπομπές (χωρίς σειρές) με πηγή Greek TV Shows",
     "resources": ["catalog", "meta", "stream"],
     "types": ["series"],
     "idPrefixes": ["tmdb:", "show:"],
@@ -467,24 +508,36 @@ def format_direct_stream(entry, default_title):
 @app.route("/stream/<content_type>/<stream_id>.json")
 def stream(content_type, stream_id):
     streams = []
+    remote_map = get_remote_streams_map()
 
     if stream_id.startswith("show:"):
         base_id = stream_id.split(":1:")[0]
         show = next((s for s in SHOWS_CATALOG if s["id"] == base_id), None)
+        title_label = f"{show['name']} ({show['channel']})" if show else base_id
+
+        # 1) Στατικά & Remote JSON streams ανά εκπομπή
+        for entry in DIRECT_STREAMS.get(base_id, []) + (remote_map.get(base_id) or []):
+            if entry.get("url") or entry.get("ytId"):
+                streams.append(format_direct_stream(entry, title_label))
+
+        # 2) Streams ανά κανάλι (αν υπάρχουν)
         if show:
-            for entry in DIRECT_STREAMS.get(base_id, []):
+            ch = show["channel"]
+            for entry in CHANNEL_DIRECT_STREAMS.get(ch, []) + (remote_map.get(f"channel:{ch}") or []):
                 if entry.get("url") or entry.get("ytId"):
-                    streams.append(format_direct_stream(entry, show["name"]))
+                    streams.append(format_direct_stream(entry, f"{show['name']} — {ch}"))
 
-            for entry in CHANNEL_DIRECT_STREAMS.get(show["channel"], []):
-                if entry.get("url") or entry.get("ytId"):
-                    streams.append(
-                        format_direct_stream(entry, f"{show['name']} ({show['channel']})")
-                    )
+            # 3) Δυναμικός resolver (αν έχει οριστεί STREAM_RESOLVER_URL)
+            if not streams:
+                streams.extend(
+                    resolve_via_external_service({
+                        "id": base_id,
+                        "title": show["name"],
+                        "channel": ch,
+                    })
+                )
 
-        return jsonify({"streams": streams})
-
-    if stream_id.startswith("tmdb:"):
+    elif stream_id.startswith("tmdb:"):
         parts = stream_id.split(":")
         tmdb_id = parts[1] if len(parts) > 1 else ""
         s_num = parts[2] if len(parts) > 2 else "1"
@@ -493,7 +546,6 @@ def stream(content_type, stream_id):
         data = tmdb_get(f"/tv/{tmdb_id}", {"append_to_response": "videos"})
         show_title = data.get("name") or data.get("original_name") or f"TMDB {tmdb_id}"
 
-        # Άμεσες πηγές YouTube που δίνει το TMDB για την εκπομπή
         yt_videos = [
             v for v in (data.get("videos", {}).get("results") or [])
             if v.get("site") == "YouTube" and v.get("key")
@@ -505,12 +557,28 @@ def stream(content_type, stream_id):
                 "ytId": v["key"],
             })
 
-        # Αν υπάρχουν καταχωρημένα direct streams στο DIRECT_STREAMS για αυτό το tmdb id
-        for entry in DIRECT_STREAMS.get(f"tmdb:{tmdb_id}", []):
+        for entry in DIRECT_STREAMS.get(f"tmdb:{tmdb_id}", []) + (remote_map.get(f"tmdb:{tmdb_id}") or []):
             if entry.get("url") or entry.get("ytId"):
-                streams.append(
-                    format_direct_stream(entry, f"{show_title} (S{s_num}E{ep_num})")
-                )
+                streams.append(format_direct_stream(entry, f"{show_title} (S{s_num}E{ep_num})"))
+
+        if not streams:
+            streams.extend(
+                resolve_via_external_service({
+                    "id": f"tmdb:{tmdb_id}",
+                    "title": show_title,
+                    "season": s_num,
+                    "episode": ep_num,
+                })
+            )
+
+    # Κρίσιμο: Αν δεν βρέθηκε άμεσο stream, επιστρέφουμε placeholder stream με name="Greek TV Shows"
+    # ώστε το Nuvio να εμφανίζει κανονικά την πηγή Greek TV Shows αντί να την κρύβει.
+    if not streams:
+        streams.append({
+            "name": SOURCE_NAME,
+            "title": "Δεν βρέθηκε διαθέσιμο άμεσο stream για αυτή την εκπομπή/επιλογή",
+            "url": "https://www.w3.org/2010/05/video/media/vp8.webm",
+        })
 
     return jsonify({"streams": streams})
 
