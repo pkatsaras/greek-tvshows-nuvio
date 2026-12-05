@@ -1,29 +1,25 @@
-from fastapi import FastAPI, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
-import httpx
-import re
+import os
+from urllib.parse import unquote
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+import requests
 
-app = FastAPI()
+app = Flask(__name__)
+CORS(app)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-TARGET_BASE = "https://7043eb19dc52-greflix.baby-beamup.club"
+GREFLIX_BASE = os.environ.get(
+    "GREFLIX_BASE", "https://7043eb19dc52-greflix.baby-beamup.club"
+).rstrip("/")
 ADDON_NAME = "Greek TV Shows"
 
-# Λέξεις-κλειδιά και είδη που δείχνουν εκπομπές (ψυχαγωγικές, ενημερωτικές, αθλητικές κ.λπ.)
+# Λέξεις-κλειδιά για εκπομπές (όχι σειρές)
 SHOW_KEYWORDS = {
     "entertainment": [
         "ψυχαγωγ", "reality", "talent", "μαγειρικ", "masterchef", "survivor",
         "voice", "gntm", "αρβύλα", "πρωινό", "καλημέρα", "καλύτερα", "buongiorno",
         "super κατερίνα", "τηλεπαιχνίδι", "τροχός", "chase", "deal", "5x5",
-        "rouk zouk", "ζαρίφ", "μούτσιν", "αρναούτογλου", "σάτιρα", "talk show",
-        "lifestyle", "fay", "σκορδά", "καινούργιου", "χρηστίδου", "μενεγάκη",
-        "αυτοψία", "μεσάνυχτα", "ενώπιος", "ταξιδ", "εικόνες", "happy traveller"
+        "rouk zouk", "αρναούτογλου", "σάτιρα", "talk show", "lifestyle",
+        "ταξιδ", "εικόνες", "happy traveller"
     ],
     "news": [
         "ενημερ", "ειδήσ", "δελτίο", "live news", "σήμερα", "συνδέσεις",
@@ -35,10 +31,9 @@ SHOW_KEYWORDS = {
         "αθλητ", "κυριακή", "μπάλα", "super μπάλα", "κόσμος των σπορ",
         "sport", "ποδόσφαιρ", "μπάσκετ", "euroleague", "super league",
         "ολυμπιακ", "παναθηναϊκ", "αεκ", "παοκ", "αγών", "γήπεδο", "monobala"
-    ]
+    ],
 }
 
-# Λέξεις/είδη που δείχνουν σειρές μυθοπλασίας (τις κόβουμε αυστηρά)
 SERIES_BLOCKLIST = [
     "δραματική σειρά", "κωμική σειρά", "αστυνομική σειρά", "τηλενουβέλα",
     "ελληνική σειρά", "ξένη σειρά", "μυθοπλασία", "γης της ελιάς",
@@ -50,13 +45,28 @@ SERIES_BLOCKLIST = [
     "τιμωρός", "διάφανη αγάπη", "ταμπού", "αρχελάου", "έχω παιδιά"
 ]
 
-EXCLUDED_GENRES = {"drama", "δράμα", "mystery", "μυστήριο", "crime", "έγκλημα", "sci-fi", "fantasy", "action", "horror", "romance", "ρομαντική"}
+EXCLUDED_GENRES = {
+    "drama", "δράμα", "mystery", "μυστήριο", "crime", "έγκλημα",
+    "sci-fi", "fantasy", "action", "horror", "romance", "ρομαντική"
+}
+
+CHANNELS = [
+    "Όλα τα κανάλια",
+    "MEGA",
+    "ANT1",
+    "Alpha",
+    "Star",
+    "ΣΚΑΪ",
+    "OPEN",
+    "ΕΡΤ1",
+    "ΕΡΤ2",
+    "ΕΡΤ3",
+]
 
 
 def fix_episodes(obj):
-    """Διορθώνει το bug του Nuvio όταν τα επεισόδια έρχονται ως float (π.χ. 1.0)."""
     if isinstance(obj, dict):
-        for k, v in obj.items():
+        for k, v in list(obj.items()):
             if k == "episode" and isinstance(v, float):
                 obj[k] = int(v)
             else:
@@ -67,35 +77,34 @@ def fix_episodes(obj):
 
 
 def is_tv_show(item: dict) -> bool:
-    """Ελέγχει αν ένα στοιχείο του καταλόγου είναι εκπομπή και ΟΧΙ σειρά."""
+    if not isinstance(item, dict):
+        return False
     name = (item.get("name") or "").lower()
     desc = (item.get("description") or "").lower()
     genres = [str(g).lower() for g in (item.get("genres") or item.get("genre") or [])]
     text = f"{name} {desc}"
 
-    # 1. Αν χτυπάει σε blocklist σειρών, κόβεται αμέσως
     if any(b in text for b in SERIES_BLOCKLIST):
         return False
-
-    # 2. Αν έχει ρητά είδος σειράς μυθοπλασίας
     if any(eg in g for g in genres for eg in EXCLUDED_GENRES):
         return False
 
-    # 3. Αν περιέχει λέξη-κλειδί εκπομπής, περνάει σίγουρα
-    all_show_words = SHOW_KEYWORDS["entertainment"] + SHOW_KEYWORDS["news"] + SHOW_KEYWORDS["sports"]
-    if any(w in text for w in all_show_words):
+    all_words = (
+        SHOW_KEYWORDS["entertainment"]
+        + SHOW_KEYWORDS["news"]
+        + SHOW_KEYWORDS["sports"]
+    )
+    if any(w in text for w in all_words):
         return True
 
-    # 4. Έλεγχος μέσω genres αν υπάρχουν
-    show_genre_markers = ["reality", "talk", "news", "documentary", "ντοκιμαντέρ", "εκπομπ", "ψυχαγωγ", "ενημερ", "αθλητ", "game show", "τηλεπαιχνίδι", "μαγειρικ"]
-    if any(m in g for g in genres for m in show_genre_markers):
+    show_markers = [
+        "reality", "talk", "news", "documentary", "ντοκιμαντέρ",
+        "εκπομπ", "ψυχαγωγ", "ενημερ", "αθλητ", "game show",
+        "τηλεπαιχνίδι", "μαγειρικ"
+    ]
+    if any(m in g for g in genres for m in show_markers):
         return True
 
-    # Αν αναφέρει ρητά τη λέξη "σειρά" χωρίς "εκπομπή", κόβεται
-    if re.search(r"\bσειρά\b", text) and "εκπομπ" not in text:
-        return False
-
-    # Αν δεν έχουμε κανένα στοιχείο που να δείχνει εκπομπή, προτιμάμε να το κόψουμε για να μην μπουν σειρές
     return False
 
 
@@ -106,200 +115,184 @@ def matches_category(item: dict, category: str) -> bool:
     desc = (item.get("description") or "").lower()
     genres = " ".join(str(g).lower() for g in (item.get("genres") or []))
     text = f"{name} {desc} {genres}"
-
-    keywords = SHOW_KEYWORDS.get(category, [])
-    return any(w in text for w in keywords)
+    return any(w in text for w in SHOW_KEYWORDS.get(category, []))
 
 
-async def fetch_upstream_json(client: httpx.AsyncClient, path: str, query: str = "", headers: dict = None):
-    url = f"{TARGET_BASE}/{path.lstrip('/')}"
-    if query:
-        url += f"?{query}"
-    resp = await client.get(url, headers=headers or {})
-    resp.raise_for_status()
-    data = resp.json()
-    fix_episodes(data)
-    return data
+def greflix_get(path: str, params=None, timeout=20):
+    try:
+        r = requests.get(f"{GREFLIX_BASE}/{path.lstrip('/')}", params=params, timeout=timeout)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        fix_episodes(data)
+        return data
+    except Exception:
+        return None
 
 
-@app.get("/manifest.json")
-async def get_manifest(request: Request):
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in ["host", "accept-encoding", "connection"]}
-    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-        try:
-            upstream = await fetch_upstream_json(client, "manifest.json", headers=headers)
-        except Exception:
-            upstream = {}
+@app.route("/manifest.json")
+def manifest():
+    upstream = greflix_get("manifest.json", timeout=15) or {}
+    id_prefixes = upstream.get("idPrefixes") or ["tt", "greflix_ser", "greflix_ser_ep"]
 
-    # Διατηρούμε τα idPrefixes και τις επιλογές φίλτρων (κανάλια) του GreFlix ώστε να δουλεύουν τα /meta και /stream
-    id_prefixes = upstream.get("idPrefixes") or ["greflix:", "tt", "tmdb:"]
-    upstream_catalogs = upstream.get("catalogs") or []
-
-    # Βρίσκουμε τα available channels/options από το upstream manifest (αν υπάρχουν)
-    channel_options = ["MEGA", "ANT1", "Alpha", "Star", "ΣΚΑΪ", "OPEN", "ΕΡΤ1", "ΕΡΤ2", "ΕΡΤ3"]
-    for c in upstream_catalogs:
-        if c.get("type") == "series":
-            for ex in c.get("extra", []):
-                if ex.get("name") == "genre" and ex.get("options"):
-                    channel_options = ex["options"]
-                    break
-            break
-
-    custom_catalogs = [
+    catalogs = [
         {
             "type": "series",
-            "id": "greek_shows_all",
+            "id": "greek_tv_shows_all",
             "name": "Greek TV Shows - Όλες οι Εκπομπές",
             "extra": [
-                {"name": "genre", "options": channel_options, "isRequired": False},
+                {"name": "genre", "options": CHANNELS, "isRequired": False},
                 {"name": "search", "isRequired": False},
                 {"name": "skip", "isRequired": False},
             ],
         },
         {
             "type": "series",
-            "id": "greek_shows_entertainment",
-            "name": "Greek TV Shows - Ψυχαγωγικές",
+            "id": "greek_tv_shows_entertainment",
+            "name": "Greek TV Shows - Ψυχαγωγία & Reality",
             "extra": [
-                {"name": "genre", "options": channel_options, "isRequired": False},
+                {"name": "genre", "options": CHANNELS, "isRequired": False},
                 {"name": "skip", "isRequired": False},
             ],
         },
         {
             "type": "series",
-            "id": "greek_shows_news",
-            "name": "Greek TV Shows - Ενημερωτικές",
+            "id": "greek_tv_shows_news",
+            "name": "Greek TV Shows - Ενημέρωση",
             "extra": [
-                {"name": "genre", "options": channel_options, "isRequired": False},
+                {"name": "genre", "options": CHANNELS, "isRequired": False},
                 {"name": "skip", "isRequired": False},
             ],
         },
         {
             "type": "series",
-            "id": "greek_shows_sports",
-            "name": "Greek TV Shows - Αθλητικές",
+            "id": "greek_tv_shows_sports",
+            "name": "Greek TV Shows - Αθλητικά",
             "extra": [
-                {"name": "genre", "options": channel_options, "isRequired": False},
+                {"name": "genre", "options": CHANNELS, "isRequired": False},
                 {"name": "skip", "isRequired": False},
             ],
         },
     ]
 
-    return {
-        "id": "org.pano.greektvshows",
-        "version": "3.0.0",
+    return jsonify({
+        "id": "org.pano.greektvshows.resolver",
+        "version": "4.0.0",
         "name": ADDON_NAME,
-        "description": "Ελληνικές τηλεοπτικές εκπομπές ανά κατηγορία και κανάλι (χωρίς σειρές)",
+        "description": "Ελληνικές τηλεοπτικές εκπομπές (χωρίς σειρές) με πηγές Greek TV Shows",
         "resources": ["catalog", "meta", "stream"],
         "types": ["series"],
         "idPrefixes": id_prefixes,
-        "catalogs": custom_catalogs,
-    }
+        "catalogs": catalogs,
+    })
 
 
-@app.get("/catalog/{content_type}/{catalog_id}.json")
-@app.get("/catalog/{content_type}/{catalog_id}/{extra_str:path}.json")
-async def get_catalog(request: Request, content_type: str, catalog_id: str, extra_str: str = ""):
+@app.route("/catalog/<content_type>/<catalog_id>.json")
+@app.route("/catalog/<content_type>/<catalog_id>/<extra_str>.json")
+def catalog(content_type, catalog_id, extra_str=""):
     if content_type != "series":
-        return {"metas": []}
+        return jsonify({"metas": []})
 
-    category_map = {
-        "greek_shows_all": "all",
-        "greek_shows_entertainment": "entertainment",
-        "greek_shows_news": "news",
-        "greek_shows_sports": "sports",
+    cat_map = {
+        "greek_tv_shows_all": "all",
+        "greek_tv_shows_entertainment": "entertainment",
+        "greek_tv_shows_news": "news",
+        "greek_tv_shows_sports": "sports",
     }
-    target_category = category_map.get(catalog_id, "all")
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in ["host", "accept-encoding", "connection"]}
+    target_cat = cat_map.get(catalog_id, "all")
 
-    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-        # Βρίσκουμε το πραγματικό ID του series catalog στο GreFlix
-        try:
-            manifest_data = await fetch_upstream_json(client, "manifest.json", headers=headers)
-            series_cats = [c["id"] for c in manifest_data.get("catalogs", []) if c.get("type") == "series"]
-        except Exception:
-            series_cats = []
+    channel_filter = None
+    search_query = None
+    skip = 0
 
-        if not series_cats:
-            return {"metas": []}
+    if extra_str:
+        for part in extra_str.split("&"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                v = unquote(v)
+                if k == "genre":
+                    channel_filter = v
+                elif k == "search":
+                    search_query = v
+                elif k == "skip":
+                    try:
+                        skip = int(v)
+                    except ValueError:
+                        skip = 0
 
-        collected = []
-        seen_ids = set()
+    manifest_data = greflix_get("manifest.json", timeout=15) or {}
+    series_cats = [
+        c.get("id") for c in (manifest_data.get("catalogs") or [])
+        if c.get("type") == "series" and c.get("id")
+    ]
 
-        # Τραβάμε από τους series καταλόγους του GreFlix (και επόμενες σελίδες αν χρειαστεί για να γεμίσει η κατηγορία)
-        for upstream_cat_id in series_cats[:2]:
-            for page_skip in ([0, 20, 40] if not extra_str else [0]):
-                if extra_str:
-                    upstream_path = f"catalog/series/{upstream_cat_id}/{extra_str}.json"
-                elif page_skip > 0:
-                    upstream_path = f"catalog/series/{upstream_cat_id}/skip={page_skip}.json"
-                else:
-                    upstream_path = f"catalog/series/{upstream_cat_id}.json"
+    collected = []
+    seen_ids = set()
 
-                try:
-                    cat_data = await fetch_upstream_json(client, upstream_path, request.url.query, headers)
-                    for item in cat_data.get("metas", []):
-                        item_id = item.get("id")
-                        if not item_id or item_id in seen_ids:
-                            continue
-                        if is_tv_show(item) and matches_category(item, target_category):
-                            seen_ids.add(item_id)
-                            collected.append(item)
-                except Exception:
+    for up_cat in series_cats[:3]:
+        skips = [skip] if extra_str else [0, 20, 40, 60]
+        for s_val in skips:
+            parts = []
+            if channel_filter and channel_filter != "Όλα τα κανάλια":
+                parts.append(f"genre={channel_filter}")
+            if search_query:
+                parts.append(f"search={search_query}")
+            if s_val > 0:
+                parts.append(f"skip={s_val}")
+
+            if parts:
+                path = f"catalog/series/{up_cat}/{'&'.join(parts)}.json"
+            else:
+                path = f"catalog/series/{up_cat}.json"
+
+            data = greflix_get(path, timeout=20) or {}
+            for item in data.get("metas") or []:
+                item_id = item.get("id")
+                if not item_id or item_id in seen_ids:
                     continue
+                if is_tv_show(item) and matches_category(item, target_cat):
+                    seen_ids.add(item_id)
+                    collected.append(item)
 
-                if len(collected) >= 25:
-                    break
-            if len(collected) >= 25:
+            if len(collected) >= 30:
                 break
+        if len(collected) >= 30:
+            break
 
-    return {"metas": collected}
-
-
-@app.get("/stream/{content_type}/{stream_id:path}.json")
-async def get_stream(request: Request, content_type: str, stream_id: str):
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in ["host", "accept-encoding", "connection"]}
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-        try:
-            data = await fetch_upstream_json(client, f"stream/{content_type}/{stream_id}.json", request.url.query, headers)
-            # Μετονομάζουμε την πηγή σε "Greek TV Shows" διατηρώντας το ακριβές stream URL και τον τίτλο ποιότητας/καναλιού
-            for st in data.get("streams", []):
-                orig_name = st.get("name", "")
-                if orig_name and ADDON_NAME.lower() not in orig_name.lower():
-                    st["name"] = f"{ADDON_NAME}\n({orig_name})"
-                else:
-                    st["name"] = ADDON_NAME
-            return data
-        except Exception as e:
-            return {"streams": [], "error": str(e)}
+    return jsonify({"metas": collected})
 
 
-@app.api_route("/{path_name:path}", methods=["GET", "POST", "PUT", "DELETE"])
-async def proxy_fallback(request: Request, path_name: str):
-    """Όλα τα υπόλοιπα requests (όπως /meta/...) περνάνε κατευθείαν με διόρθωση επεισοδίων."""
-    try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            url = f"{TARGET_BASE}/{path_name}"
-            if request.url.query:
-                url += f"?{request.url.query}"
+@app.route("/meta/<content_type>/<meta_id>.json")
+def meta(content_type, meta_id):
+    data = greflix_get(f"meta/{content_type}/{meta_id}.json", timeout=20)
+    if not isinstance(data, dict):
+        return jsonify({"meta": {}})
+    return jsonify(data)
 
-            headers = {k: v for k, v in request.headers.items() if k.lower() not in ["host", "accept-encoding", "connection"]}
-            response = await client.request(method=request.method, url=url, headers=headers)
 
-            try:
-                data = response.json()
-                fix_episodes(data)
-                return data
-            except Exception:
-                resp_headers = dict(response.headers)
-                resp_headers.pop("content-encoding", None)
-                resp_headers.pop("content-length", None)
-                resp_headers.pop("transfer-encoding", None)
-                return Response(content=response.content, status_code=response.status_code, headers=resp_headers)
+@app.route("/stream/<content_type>/<path:stream_id>.json")
+def stream(content_type, stream_id):
+    data = greflix_get(f"stream/{content_type}/{stream_id}.json", timeout=25)
+    if not isinstance(data, dict):
+        return jsonify({"streams": []})
 
-    except Exception as e:
-        return {"error": True, "message": f"Proxy upstream error: {str(e)}"}
+    streams_out = []
+    for st in data.get("streams") or []:
+        if not isinstance(st, dict):
+            continue
+        # Κρατάμε μόνο streams που έχουν πραγματικό μέσο αναπαραγωγής (url ή ytId)
+        if not (st.get("url") or st.get("ytId")):
+            continue
+        new_st = dict(st)
+        orig_title = st.get("title") or st.get("name") or "Πηγή"
+        new_st["name"] = ADDON_NAME
+        if st.get("name") and ADDON_NAME.lower() not in str(st.get("name")).lower():
+            new_st["title"] = f"{orig_title} ({st.get('name')})"
+        streams_out.append(new_st)
+
+    return jsonify({"streams": streams_out})
+
+
 if __name__ == "__main__":
-    import os
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
