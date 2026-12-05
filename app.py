@@ -88,53 +88,15 @@ async def get_manifest(request: Request):
 @app.get("/catalog/{content_type}/{catalog_id}.json")
 @app.get("/catalog/{content_type}/{catalog_id}/{extra_str:path}.json")
 async def get_catalog(request: Request, content_type: str, catalog_id: str, extra_str: str = ""):
+    headers = clean_headers(request.headers)
     async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-        headers = clean_headers(request.headers)
+        target_id = "greflix.series.byChannel" if catalog_id == SHOWS_CATALOG_ID else catalog_id
+        target_type = "series" if catalog_id == SHOWS_CATALOG_ID else content_type
 
-        # Αν ζητηθεί η προβολή εκπομπών, τραβάμε από τους series καταλόγους του GreFlix χωρίς να κόβουμε εκπομπές
-        if catalog_id == SHOWS_CATALOG_ID and content_type == "series":
-            try:
-                m_resp = await client.get(f"{TARGET_BASE}/manifest.json", headers=headers)
-                m_data = m_resp.json() if m_resp.status_code == 200 else {}
-                series_cats = [
-                    c.get("id")
-                    for c in (m_data.get("catalogs") or [])
-                    if isinstance(c, dict) and c.get("type") == "series" and c.get("id") and c.get("id") != SHOWS_CATALOG_ID
-                ]
-            except Exception:
-                series_cats = []
-
-            metas = []
-            seen = set()
-            for up_cat in series_cats[:2]:
-                upstream_url = (
-                    f"{TARGET_BASE}/catalog/series/{up_cat}/{extra_str}.json"
-                    if extra_str
-                    else f"{TARGET_BASE}/catalog/series/{up_cat}.json"
-                )
-                if request.url.query:
-                    upstream_url += f"?{request.url.query}"
-                try:
-                    r = await client.get(upstream_url, headers=headers)
-                    if r.status_code == 200:
-                        payload = r.json()
-                        fix_episodes(payload)
-                        for item in payload.get("metas") or []:
-                            if isinstance(item, dict):
-                                item_id = item.get("id")
-                                if item_id and item_id not in seen:
-                                    seen.add(item_id)
-                                    metas.append(item)
-                except Exception:
-                    continue
-
-            return {"metas": metas}
-
-        # Για όλους τους υπόλοιπους καταλόγους περνάμε αυτούσια το GreFlix
         upstream_url = (
-            f"{TARGET_BASE}/catalog/{content_type}/{catalog_id}/{extra_str}.json"
+            f"{TARGET_BASE}/catalog/{target_type}/{target_id}/{extra_str}.json"
             if extra_str
-            else f"{TARGET_BASE}/catalog/{content_type}/{catalog_id}.json"
+            else f"{TARGET_BASE}/catalog/{target_type}/{target_id}.json"
         )
         if request.url.query:
             upstream_url += f"?{request.url.query}"
@@ -150,7 +112,6 @@ async def get_catalog(request: Request, content_type: str, catalog_id: str, extr
             resp_headers.pop("content-length", None)
             resp_headers.pop("transfer-encoding", None)
             return Response(content=r.content, status_code=r.status_code, headers=resp_headers)
-
 
 @app.api_route("/{path_name:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_all(request: Request, path_name: str):
