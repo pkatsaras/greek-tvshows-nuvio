@@ -299,3 +299,7 @@ async def proxy_fallback(request: Request, path_name: str):
 
     except Exception as e:
         return {"error": True, "message": f"Proxy upstream error: {str(e)}"}
+if __name__ == "__main__":
+    import os
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
