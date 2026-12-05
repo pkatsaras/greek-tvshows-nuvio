@@ -1,4 +1,5 @@
 import os
+from urllib.parse import quote
 from flask import Flask, jsonify
 from flask_cors import CORS
 import requests
@@ -9,6 +10,14 @@ CORS(app)
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
 TMDB_BASE = "https://api.themoviedb.org/3"
 IMG_BASE = "https://image.tmdb.org/t/p/w500"
+
+SOURCE_NAME = "Greek TV Shows"
+
+# Genres που αφορούν κυρίως σειρές μυθοπλασίας / δράμα -> τα κόβουμε
+EXCLUDED_SHOW_GENRES = {18, 9648, 80, 10765, 10759}
+
+# Genres που ταιριάζουν σε εκπομπές (Reality, Talk, News, Comedy/Satire)
+SHOW_PREFERRED_GENRES = {10764, 10767, 10763, 35}
 
 CHANNELS = [
     "Όλα τα κανάλια",
@@ -41,50 +50,40 @@ CATALOGS = [
         "name": "Greek TV Shows - Ψυχαγωγία & Reality",
         "fallback_cat": "entertainment",
         "include_genres": "10764,10767,35",
-        "exclude_genres": "18,9648,10759,10765",
+        "exclude_genres": "18,9648,80,10765,10759",
     },
     {
         "id": "greek_shows_news",
         "name": "Greek TV Shows - Ενημέρωση",
         "fallback_cat": "news",
         "include_genres": "10763",
-        "exclude_genres": "18,9648",
+        "exclude_genres": "18,9648,80,10765,10759",
     },
     {
         "id": "greek_shows_sports",
         "name": "Greek TV Shows - Αθλητικά",
         "fallback_cat": "sports",
         "include_genres": "",
-        "exclude_genres": "18,9648",
+        "exclude_genres": "18,9648,80,10765,10759",
     },
     {
         "id": "greek_shows_all",
         "name": "Greek TV Shows - Όλες οι Εκπομπές",
         "fallback_cat": "all",
-        "include_genres": "",
-        "exclude_genres": "18,9648",
+        "include_genres": "10764,10767,10763,35",
+        "exclude_genres": "18,9648,80,10765,10759",
     },
 ]
 
-# Συμπληρωματική βάση εκπομπών (όχι σειρές) ώστε να μην μένουν κενές κατηγορίες/κανάλια
+# Μόνο τηλεοπτικές εκπομπές (όχι σειρές)
 FALLBACK_SHOWS = [
     {
-        "id": "fb:mega-kous-kous",
+        "id": "fb:mega-kalytera",
         "name": "Καλύτερα δε Γίνεται",
         "channel": "MEGA",
         "category": "entertainment",
         "year": "2024",
-        "description": "Σαββατοκύριακη ψυχαγωγική εκπομπή με συνεντεύξεις, θέματα επικαιρότητας και χιούμορ.",
-        "query_hint": "Καλύτερα δε Γίνεται MEGA",
-    },
-    {
-        "id": "fb:mega-megalithoume",
-        "name": "Mega Καλημέρα / Πρωινή Ζώνη",
-        "channel": "MEGA",
-        "category": "entertainment",
-        "year": "2024",
-        "description": "Πρωινή ενημερωτική και ψυχαγωγική εκπομπή.",
-        "query_hint": "MEGA εκπομπή",
+        "description": "Ψυχαγωγική εκπομπή με συνεντεύξεις, στήλες και σχολιασμό.",
     },
     {
         "id": "fb:ant1-radio-arvyla",
@@ -92,26 +91,23 @@ FALLBACK_SHOWS = [
         "channel": "ANT1",
         "category": "entertainment",
         "year": "2024",
-        "description": "Σατιρική εκπομπή σχολιασμού της επικαιρότητας και της τηλεόρασης.",
-        "query_hint": "Ράδιο Αρβύλα ANT1",
+        "description": "Σατιρική τηλεοπτική εκπομπή σχολιασμού επικαιρότητας.",
     },
     {
-        "id": "fb:ant1-vradia",
-        "name": "Πρωινό / Ψυχαγωγία ANT1",
+        "id": "fb:ant1-to-proino",
+        "name": "Το Πρωινό",
         "channel": "ANT1",
         "category": "entertainment",
         "year": "2024",
-        "description": "Ψυχαγωγική εκπομπή του ANT1 με καλεσμένους και στήλες.",
-        "query_hint": "ANT1 εκπομπή",
+        "description": "Πρωινή ψυχαγωγική εκπομπή με θέματα επικαιρότητας και καλεσμένους.",
     },
     {
-        "id": "fb:alpha-kalytera",
-        "name": "Καλύτερα Χαμός / Ψυχαγωγία Alpha",
+        "id": "fb:alpha-kalytera-xamos",
+        "name": "Καλύτερα Χαμός",
         "channel": "Alpha",
         "category": "entertainment",
         "year": "2024",
-        "description": "Ψυχαγωγική εκπομπή του Alpha με θέματα lifestyle και showbiz.",
-        "query_hint": "Alpha εκπομπή",
+        "description": "Ψυχαγωγική εκπομπή του Alpha με συνεντεύξεις και lifestyle.",
     },
     {
         "id": "fb:star-masterchef",
@@ -119,17 +115,15 @@ FALLBACK_SHOWS = [
         "channel": "Star",
         "category": "entertainment",
         "year": "2024",
-        "description": "Διαγωνισμός μαγειρικής με δοκιμασίες και καλεσμένους chef.",
-        "query_hint": "MasterChef Greece Star",
+        "description": "Τηλεοπτικός διαγωνισμός μαγειρικής.",
     },
     {
-        "id": "fb:star-gnTM",
+        "id": "fb:star-gntm",
         "name": "Greece's Next Top Model",
         "channel": "Star",
         "category": "entertainment",
         "year": "2024",
-        "description": "Reality διαγωνισμός μόδας και φωτογραφήσεων.",
-        "query_hint": "GNTM Star",
+        "description": "Reality εκπομπή μόδας και φωτογραφήσεων.",
     },
     {
         "id": "fb:skai-survivor",
@@ -137,17 +131,7 @@ FALLBACK_SHOWS = [
         "channel": "ΣΚΑΪ",
         "category": "entertainment",
         "year": "2024",
-        "description": "Reality επιβίωσης με αγωνίσματα και συμβούλια.",
-        "query_hint": "Survivor ΣΚΑΪ",
-    },
-    {
-        "id": "fb:open-ethnos",
-        "name": "Ψυχαγωγική Ζώνη OPEN",
-        "channel": "OPEN",
-        "category": "entertainment",
-        "year": "2024",
-        "description": "Εκπομπές ψυχαγωγίας και lifestyle του OPEN.",
-        "query_hint": "OPEN εκπομπή",
+        "description": "Reality επιβίωσης με αγωνίσματα.",
     },
     {
         "id": "fb:ert1-voice",
@@ -155,8 +139,7 @@ FALLBACK_SHOWS = [
         "channel": "ΕΡΤ1",
         "category": "entertainment",
         "year": "2024",
-        "description": "Μουσικός διαγωνισμός τραγουδιού με blind auditions και battles.",
-        "query_hint": "The Voice of Greece",
+        "description": "Μουσική διαγωνιστική εκπομπή τραγουδιού.",
     },
     # Ενημέρωση
     {
@@ -165,8 +148,7 @@ FALLBACK_SHOWS = [
         "channel": "MEGA",
         "category": "news",
         "year": "2024",
-        "description": "Ενημερωτική εκπομπή και ρεπορτάζ επικαιρότητας.",
-        "query_hint": "Live News MEGA",
+        "description": "Ενημερωτική εκπομπή επικαιρότητας και ρεπορτάζ.",
     },
     {
         "id": "fb:skai-enimerosi",
@@ -174,8 +156,7 @@ FALLBACK_SHOWS = [
         "channel": "ΣΚΑΪ",
         "category": "news",
         "year": "2024",
-        "description": "Πολιτική και κοινωνική ενημέρωση, δελτία και αναλύσεις.",
-        "query_hint": "ΣΚΑΪ ενημέρωση",
+        "description": "Ενημερωτικές εκπομπές και αναλύσεις επικαιρότητας.",
     },
     {
         "id": "fb:ert1-enimerosi",
@@ -183,8 +164,7 @@ FALLBACK_SHOWS = [
         "channel": "ΕΡΤ1",
         "category": "news",
         "year": "2024",
-        "description": "Ενημερωτικές εκπομπές, συνεντεύξεις και ρεπορτάζ της ΕΡΤ.",
-        "query_hint": "ΕΡΤ ενημέρωση",
+        "description": "Ενημερωτικές εκπομπές, συνεντεύξεις και ρεπορτάζ.",
     },
     # Αθλητικά
     {
@@ -193,8 +173,7 @@ FALLBACK_SHOWS = [
         "channel": "ΕΡΤ1",
         "category": "sports",
         "year": "2024",
-        "description": "Μακροβιότερη αθλητική εκπομπή με στιγμιότυπα, ανάλυση και ρεπορτάζ.",
-        "query_hint": "Αθλητική Κυριακή ΕΡΤ",
+        "description": "Αθλητική εκπομπή με στιγμιότυπα, ανάλυση και ρεπορτάζ.",
     },
     {
         "id": "fb:ert3-athlitika",
@@ -202,8 +181,7 @@ FALLBACK_SHOWS = [
         "channel": "ΕΡΤ3",
         "category": "sports",
         "year": "2024",
-        "description": "Αθλητική επικαιρότητα, πρωταθλήματα και εκπομπές λόγου.",
-        "query_hint": "ΕΡΤ3 αθλητικά",
+        "description": "Αθλητική εκπομπή λόγου και ρεπορτάζ.",
     },
     {
         "id": "fb:mega-athlitika",
@@ -211,16 +189,15 @@ FALLBACK_SHOWS = [
         "channel": "MEGA",
         "category": "sports",
         "year": "2024",
-        "description": "Αθλητικά νέα, σχολιασμός αγώνων και ρεπορτάζ.",
-        "query_hint": "MEGA αθλητικά",
+        "description": "Αθλητική εκπομπή και σχολιασμός αγώνων.",
     },
 ]
 
 MANIFEST = {
     "id": "org.madre.greektvshows",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "name": "Greek TV Shows",
-    "description": "Ελληνικές τηλεοπτικές εκπομπές ανά κατηγορία και κανάλι (TMDB + συμπληρωματική πηγή)",
+    "description": "Ελληνικές τηλεοπτικές εκπομπές (χωρίς σειρές) με πηγή Greek TV Shows",
     "resources": ["catalog", "meta", "stream"],
     "types": ["series"],
     "idPrefixes": ["tmdb:", "fb:"],
@@ -238,6 +215,19 @@ MANIFEST = {
         for cat in CATALOGS
     ],
 }
+
+
+def is_tv_show_not_series(item):
+    genre_ids = set(item.get("genre_ids") or [])
+    if genre_ids & EXCLUDED_SHOW_GENRES:
+        return False
+    # Αν έχει δηλωμένα genres, απαιτούμε να ανήκει σε είδη εκπομπών
+    if genre_ids and not (genre_ids & SHOW_PREFERRED_GENRES):
+        return False
+    title = (item.get("name") or item.get("original_name") or "").lower()
+    if "σειρά" in title and "εκπομπή" not in title:
+        return False
+    return True
 
 
 def tmdb_get(path, params=None):
@@ -333,9 +323,7 @@ def catalog(content_type, catalog_id, extra_str=""):
     if search_query:
         data = tmdb_get("/search/tv", {"query": search_query, "page": page})
         for x in data.get("results", []):
-            if x.get("original_language") == "el" and not any(
-                g in (x.get("genre_ids") or []) for g in [18, 9648]
-            ):
+            if x.get("original_language") == "el" and is_tv_show_not_series(x):
                 m = to_meta_preview(x)
                 seen_names.add(m["name"].lower())
                 metas.append(m)
@@ -360,14 +348,13 @@ def catalog(content_type, catalog_id, extra_str=""):
 
         data = tmdb_get("/discover/tv", params)
         for item in data.get("results", []):
-            m = to_meta_preview(item)
-            seen_names.add(m["name"].lower())
-            metas.append(m)
+            if is_tv_show_not_series(item):
+                m = to_meta_preview(item)
+                seen_names.add(m["name"].lower())
+                metas.append(m)
 
-        # Συμπλήρωση αν το TMDB έχει λίγους τίτλους (< 6)
         if len(metas) < 6 and page == 1:
             fallbacks = get_matching_fallbacks(cat_cfg["fallback_cat"], channel_filter)
-            # Αν επιλέχθηκε συγκεκριμένο κανάλι και δεν έχει fallback στην κατηγορία, δείξε τουλάχιστον εκπομπές του καναλιού
             if not fallbacks and channel_filter and channel_filter != "Όλα τα κανάλια":
                 fallbacks = get_matching_fallbacks("all", channel_filter)
 
@@ -394,7 +381,7 @@ def meta(content_type, meta_id):
                 "videos": [
                     {
                         "id": f"{show['id']}:1:1",
-                        "title": "Τελευταίο / Διαθέσιμο Επεισόδιο",
+                        "title": "Επεισόδιο 1",
                         "season": 1,
                         "episode": 1,
                     }
@@ -419,13 +406,23 @@ def meta(content_type, meta_id):
         if s_num <= 0:
             continue
         ep_count = season.get("episode_count", 0)
-        for ep in range(1, min(ep_count, 30) + 1):
+        for ep in range(1, min(ep_count, 20) + 1):
             videos.append({
                 "id": f"tmdb:{tmdb_id}:{s_num}:{ep}",
                 "title": f"Επεισόδιο {ep}",
                 "season": s_num,
                 "episode": ep,
             })
+
+    if not videos:
+        videos = [
+            {
+                "id": f"tmdb:{tmdb_id}:1:1",
+                "title": "Επεισόδιο 1",
+                "season": 1,
+                "episode": 1,
+            }
+        ]
 
     return jsonify({
         "meta": {
@@ -443,15 +440,49 @@ def meta(content_type, meta_id):
 
 @app.route("/stream/<content_type>/<stream_id>.json")
 def stream(content_type, stream_id):
-    return jsonify({
-        "streams": [
-            {
-                "name": "Greek TV Shows",
-                "title": "Έτοιμο για σύνδεση πηγής αναπαραγωγής",
-                "externalUrl": "https://www.themoviedb.org/",
-            }
+    streams = []
+
+    if stream_id.startswith("fb:"):
+        base_id = stream_id.split(":1:")[0]
+        show = next((s for s in FALLBACK_SHOWS if s["id"] == base_id), None)
+        query_text = f"{show['name']} {show['channel']}" if show else base_id
+        streams.append({
+            "name": SOURCE_NAME,
+            "title": f"{query_text} — Αναζήτηση επεισοδίου στο YouTube",
+            "externalUrl": f"https://www.youtube.com/results?search_query={quote(query_text)}",
+        })
+        return jsonify({"streams": streams})
+
+    if stream_id.startswith("tmdb:"):
+        parts = stream_id.split(":")
+        tmdb_id = parts[1] if len(parts) > 1 else ""
+        s_num = parts[2] if len(parts) > 2 else "1"
+        ep_num = parts[3] if len(parts) > 3 else "1"
+
+        data = tmdb_get(f"/tv/{tmdb_id}", {"append_to_response": "videos"})
+        show_title = data.get("name") or data.get("original_name") or f"TMDB {tmdb_id}"
+
+        # Αν υπάρχουν YouTube videos στο TMDB για την εκπομπή, τα επιστρέφουμε ως πηγές Greek TV Shows
+        yt_videos = [
+            v for v in (data.get("videos", {}).get("results") or [])
+            if v.get("site") == "YouTube" and v.get("key")
         ]
-    })
+        for v in yt_videos[:5]:
+            streams.append({
+                "name": SOURCE_NAME,
+                "title": v.get("name") or f"{show_title} - S{s_num}E{ep_num}",
+                "ytId": v["key"],
+            })
+
+        # Επιπλέον πηγή Greek TV Shows για το συγκεκριμένο επεισόδιο
+        search_q = f"{show_title} επεισόδιο {ep_num}"
+        streams.append({
+            "name": SOURCE_NAME,
+            "title": f"{show_title} (S{s_num}E{ep_num}) — Εύρεση στο YouTube",
+            "externalUrl": f"https://www.youtube.com/results?search_query={quote(search_q)}",
+        })
+
+    return jsonify({"streams": streams})
 
 
 if __name__ == "__main__":
